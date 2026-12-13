@@ -4,7 +4,9 @@ import { PENDING_MAX_MS, PROFILE_FRESH_MS, Repo } from '../src/db/repo';
 import { AppDB } from '../src/db/schema';
 import { DEFAULT_PREFS, summarize } from '../src/notify/format';
 import type { ListKind, ParsedPage } from '../src/core/types';
-import { mkUsers, type FakeUser } from './helpers';
+import { parseTimelinePage } from '../src/core/parse/timeline';
+import { withoutRepeats } from '../src/core/follows';
+import { mkUsers, timelineBody, type FakeUser } from './helpers';
 
 const OWNER = '999';
 let repo: Repo;
@@ -17,7 +19,7 @@ beforeEach(() => {
 });
 
 const toPage = (users: FakeUser[], bottomCursor?: string): ParsedPage => ({
-  users: users.map((u) => ({ id: u.id, handle: u.handle, name: u.handle, followsYou: u.followedBy })),
+  users: users.map((u) => ({ id: u.id, handle: u.handle, name: u.handle, followsYou: u.followedBy, youFollow: u.following })),
   bottomCursor,
   warnings: 0,
   unavailable: 0,
@@ -35,6 +37,84 @@ async function scan(kind: ListKind, users: FakeUser[], opts: { counts?: boolean 
   if (first.status !== 'collecting') return first;
   return repo.ingestPage({ ownerId: OWNER, kind, requestCursor: 'end|1', page: toPage([]), now: clock });
 }
+
+describe('relationship direction and alerts', () => {
+  it.each(['following', 'followers'] as const)('excludes explicit non-members from %s without ending pagination', async (kind) => {
+    const outsider = kind === 'following' ? { following: false, followedBy: true } : { followedBy: false, following: true };
+    const member = { following: !outsider.following, followedBy: !outsider.followedBy };
+    const page = parseTimelinePage(timelineBody(mkUsers(8, 9, outsider), 'more', 'core'))!;
+    const start = await repo.ingestPage({ ownerId: OWNER, kind, page, now: clock });
+    expect(start).toMatchObject({ status: 'collecting', collected: 0 });
+    const end = parseTimelinePage(timelineBody([...mkUsers(1, 1, member), ...mkUsers(2, 2)], null))!;
+    const baseline = await repo.ingestPage({ ownerId: OWNER, kind, page: end, requestCursor: 'more', now: clock });
+    expect(baseline).toMatchObject({ status: 'committed', collected: 2 });
+    expect((await repo.listMembers(OWNER, kind)).map((m) => m.userId)).toEqual(['1', '2']);
+
+    // The opposite flag changes on a non-member, then the entry disappears altogether.
+    const stable = mkUsers(1, 2, member);
+    await scan(kind, [...stable, ...mkUsers(8, 10, { following: false, followedBy: false })], { counts: false });
+    await scan(kind, stable);
+    await scan(kind, stable);
+    expect(await repo.allEvents(OWNER)).toEqual([]);
+  });
+
+  it.each(['following', 'followers'] as const)('does not use non-members to pass the %s completeness check', async (kind) => {
+    await scan(kind, mkUsers(1, 3));
+    const r = await scan(kind, [...mkUsers(1, 2), ...mkUsers(4, 4, { following: false, followedBy: false })]);
+    expect(r).toMatchObject({ status: 'invalid', collected: 2 });
+    expect((await repo.listMembers(OWNER, kind)).map((m) => m.userId)).toEqual(['1', '2', '3']);
+  });
+
+  it.each(['following', 'followers'] as const)('a fresh confirmation between %s misses restarts the two-miss rule', async (kind) => {
+    const other = kind === 'following' ? 'followers' : 'following';
+    await scan(kind, mkUsers(1, 3));
+    await scan(kind, mkUsers(1, 2));
+    await scan(other, mkUsers(3, 4, { following: true, followedBy: true }));
+    const first = await scan(kind, mkUsers(1, 2));
+    expect(first.committed!.events).toEqual([]);
+    expect((await repo.listMembers(OWNER, kind)).map((m) => m.userId)).toEqual(['1', '2', '3']);
+    // An omitted reverse flag isn't evidence either way.
+    await scan(other, mkUsers(3, 4));
+    const second = await scan(kind, mkUsers(1, 2));
+    expect(second.committed!.events).toMatchObject([{
+      userId: '3', type: kind === 'following' ? 'UNFOLLOWED_BY_ME' : 'LOST_FOLLOWER',
+    }]);
+  });
+
+  it('does not let an older review cancel a newer miss', async () => {
+    await scan('following', mkUsers(1, 3));
+    await scan('followers', mkUsers(1, 50));
+    const held = await scan('followers', mkUsers(1, 3, { following: true }));
+    expect(held.status).toBe('needs_review');
+    await scan('following', mkUsers(1, 2));
+    await repo.resolveReview(held.scanId, true, ++clock);
+    const r = await scan('following', mkUsers(1, 2));
+    expect(r.committed!.events).toMatchObject([{ type: 'UNFOLLOWED_BY_ME', userId: '3', reason: 'unknown' }]);
+  });
+
+  it('alerts on a one-way follower leaving, not on someone leaving your Following list', async () => {
+    await scan('followers', mkUsers(1, 2, { following: false }));
+    await scan('following', mkUsers(3, 4, { followedBy: false }));
+    await scan('following', mkUsers(3, 3));
+    const outgoing = await scan('following', mkUsers(3, 3));
+    expect(outgoing.committed!.events).toMatchObject([{ type: 'UNFOLLOWED_BY_ME', userId: '4', reason: 'unknown' }]);
+    expect(summarize(outgoing.committed!.events, { ...DEFAULT_PREFS, newFollowers: true })).toBeNull();
+    await scan('followers', mkUsers(1, 1));
+    const incoming = await scan('followers', mkUsers(1, 1));
+    expect(summarize(incoming.committed!.events, DEFAULT_PREFS)?.lines).toEqual(['1 unfollowed you: @user2']);
+  });
+
+  it('alerts once when the same loss appears in Following and then Followers', async () => {
+    await scan('following', mkUsers(1, 2, { following: true, followedBy: true }));
+    await scan('followers', mkUsers(1, 2));
+    const change = await scan('following', mkUsers(1, 2, { following: true, followedBy: false }));
+    expect(summarize(change.committed!.events, DEFAULT_PREFS)?.lines).toEqual(['2 you follow stopped following back: @user1, @user2']);
+    await scan('followers', mkUsers(1, 1));
+    const late = await scan('followers', mkUsers(1, 1));
+    expect(late.committed!.events).toMatchObject([{ type: 'LOST_FOLLOWER', userId: '2' }]);
+    expect(summarize(withoutRepeats(late.committed!.events, await repo.allEvents(OWNER)), DEFAULT_PREFS)).toBeNull();
+  });
+});
 
 describe('repo scans', () => {
   it('first scan is a baseline with no events', async () => {
@@ -422,6 +502,18 @@ describe('profile checks of departed followers', () => {
     const r = await check(mkUsers(1, 9), 10, false);
     expect(r.committed!.events).toEqual([]);
     expect((await repo.pendingDepartures(OWNER)).map((p) => p.userId)).toEqual(['10']);
+  });
+
+  it('a Following scan cancels confirmed pending losses and updates renamed profiles by id', async () => {
+    await check(mkUsers(1, 10));
+    await check(mkUsers(1, 8));
+    await check(mkUsers(1, 8));
+    await scan('following', [{ id: '9', handle: 'stillhere', followedBy: true }, { id: '10', handle: 'renamed' }]);
+    expect(await repo.pendingDepartures(OWNER)).toMatchObject([{ userId: '10', handle: 'renamed' }]);
+    expect(await repo.resolveDeparture(OWNER, '9', 'left', clock)).toBeNull();
+    expect(await member('9')).toMatchObject({ handle: 'stillhere' });
+    const expired = await repo.expirePending(OWNER, clock + PENDING_MAX_MS);
+    expect(summarize(expired, DEFAULT_PREFS)?.lines).toEqual(['1 unfollowed you: @renamed']);
   });
 
   it('someone back on the list is no longer held', async () => {

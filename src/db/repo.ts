@@ -137,7 +137,15 @@ export class Repo {
           source: 'graphql',
         });
       }
-      await this.db.scanItems.bulkPut(page.users.map((user) => ({ scanId: scanId!, userId: user.id, user })));
+      // An explicit negative overrides the entry's placement. Missing flags are common, and
+      // the reverse relationship says nothing about membership in the list being scanned.
+      const items = [];
+      for (const user of page.users) {
+        if ((kind === 'following' ? user.youFollow : user.followsYou) === false) continue;
+        items.push({ scanId, userId: user.id, user });
+      }
+      await this.db.scanItems.bulkPut(items);
+      // Keep the original page for pagination: a page of non-members isn't an empty end page.
       const collectedTotal = await this.db.scanItems.where('scanId').equals(scanId).count();
       const state = applyPage(scan?.state ?? null, {
         ownerId,
@@ -291,6 +299,7 @@ export class Repo {
       await this.db.membership.where('[ownerId+kind]').equals([ownerId, kind]).delete();
       const rows: MembershipRow[] = diff.members.map((m) => ({ ownerId, kind, ...m }));
       await this.db.membership.bulkPut(rows);
+      await this.updateOtherList(scan, next, knownHandles);
 
       const eventRows: EventRow[] = diff.events.map((e: DiffEvent) => ({ ownerId, scanId, at: now, ...e }));
       const ids = await this.db.events.bulkAdd(eventRows, { allKeys: true });
@@ -317,6 +326,42 @@ export class Repo {
       await this.supersedeHeld(ownerId, kind, scan.startedAt, now);
       return { scanId, baseline, events: eventRows, toVerify: diff.toVerify.length };
     });
+  }
+
+  /**
+   * A positive reverse flag breaks a run of misses on the other list, but never adds a member
+   * to it. Keep handles in sync too: a later departure must not point at a recycled handle.
+   */
+  private async updateOtherList(scan: ScanRow, users: UserRecord[], knownHandles: Map<string, string>) {
+    const { ownerId, kind } = scan;
+    const other = kind === 'followers' ? 'following' : 'followers';
+    const confirmed = new Set<string>();
+    const renamed = new Map<string, string>();
+    for (const u of users) {
+      if (kind === 'followers' ? u.youFollow : u.followsYou) confirmed.add(u.id);
+      const old = knownHandles.get(u.id);
+      if (old && old !== u.handle) renamed.set(u.id, u.handle);
+    }
+    if (!confirmed.size && !renamed.size) return;
+    // An older scan accepted from review must not undo newer evidence.
+    const last = await this.lastCommit(ownerId, other);
+    if (!last || last.endedAt! > scan.startedAt) return;
+
+    const changed = await this.db.membership
+      .where('[ownerId+kind]')
+      .equals([ownerId, other])
+      .filter((m) => (!!m.missing && confirmed.has(m.userId)) || renamed.has(m.userId))
+      .modify((m) => {
+        if (confirmed.has(m.userId)) delete m.missing;
+        m.handle = renamed.get(m.userId) ?? m.handle;
+      });
+    if (!changed || other !== 'followers') return;
+
+    const pending = await this.pendingDepartures(ownerId);
+    if (!pending.length) return;
+    const rest = pending.filter((p) => !confirmed.has(p.userId));
+    for (const p of rest) p.handle = renamed.get(p.userId) ?? p.handle;
+    await this.setSetting(`pendingDepartures:${ownerId}`, rest);
   }
 
   // ---- profile checks -------------------------------------------------

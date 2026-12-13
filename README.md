@@ -49,10 +49,16 @@ Tip: pin Ghosted to your toolbar (puzzle-piece icon → pin) so you can see the 
 The first check is the starting point. New followers appear from the second check on, and
 unfollows from the third, since an unfollow needs two checks in a row to miss the person.
 
+**Does “unfollowed you” mean I used to follow them?**
+No. It means they were in your Followers list, whether or not you followed them back.
+“Stopped following you back” means they were still in your Following list when X showed
+they no longer followed you. Changes to who *you* follow appear in the Timeline, not in alerts.
+
 **Why was an unfollow reported a check later than it happened?**
 X's lists sometimes leave out a few people who still follow you, and they can differ from one
 load to the next. So Ghosted only reports someone as gone once two checks in a row miss them;
-someone missed once and back on the next check is never reported. Dashboard → Scans shows how
+someone missed once and back on the next check is never reported. If X confirms the relationship
+on the other list between checks, the count of misses starts over. Dashboard → Scans shows how
 many accounts each check collected ("N of ~M collected"); a few short of your follower count is
 normal.
 
