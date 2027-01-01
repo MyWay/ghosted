@@ -1,6 +1,6 @@
 import { browser } from 'wxt/browser';
 import { ownerIdFromTwid } from '../core/owner';
-import { isUnfollowUrl, opToKind, parseOperationUrl, parseUnfollow } from '../core/parse/operations';
+import { isUnfollowUrl, listOwner, opToKind, parseOperationUrl, parseUnfollow } from '../core/parse/operations';
 import { parseApiErrors, parseTimelinePage } from '../core/parse/timeline';
 import { numericPaths, parseProfile, profileResult } from '../core/parse/user';
 import type { ListKind } from '../core/types';
@@ -88,6 +88,18 @@ async function setHealth(patch: Record<string, unknown>) {
   await repo.setSetting('health', { ...prev, ...patch });
 }
 
+const handleKey = (ownerId: string) => `handle:${ownerId}`;
+
+/**
+ * X reported this handle for the logged-in account. It is also stored per account id: list requests
+ * name the account by handle, and after an account switch `ownerHandle` alone could still be the
+ * previous account's, whose list would then be recorded as this one's.
+ */
+async function rememberHandle(ownerId: string, handle: string) {
+  await repo.setSetting('ownerHandle', handle);
+  await repo.setSetting(handleKey(ownerId), handle);
+}
+
 async function handleCapture(msg: Extract<ToBackground, { type: 'capture' }>, tabId?: number): Promise<CaptureReply> {
   const now = Date.now();
   const info = parseOperationUrl(msg.url);
@@ -111,7 +123,7 @@ async function handleCapture(msg: Extract<ToBackground, { type: 'capture' }>, ta
     const profile = msg.body ? parseProfile(msg.body) : null;
     if (profile && profile.id === ownerId) {
       await repo.setProfileCounts(ownerId, profile.followersCount, profile.followingCount, now);
-      await repo.setSetting('ownerHandle', profile.handle);
+      await rememberHandle(ownerId, profile.handle);
       // Counts missing means X changed where it keeps them: record the response's shape (field
       // names only, no values) so it can be found and fixed from the diagnostics.
       const missing = profile.followersCount === undefined || profile.followingCount === undefined;
@@ -124,7 +136,8 @@ async function handleCapture(msg: Extract<ToBackground, { type: 'capture' }>, ta
 
   const kind = opToKind(info.op);
   if (!kind) return { handled: false, ignored: 'irrelevant' };
-  if (info.userId !== ownerId) return { handled: false, ignored: 'not-owner' };
+  const owner = listOwner(info, ownerId, await repo.getSetting<string | undefined>(handleKey(ownerId), undefined));
+  if (owner !== 'own') return { handled: false, ignored: owner === 'other' ? 'not-owner' : 'unknown-owner' };
 
   const expected = await repo.expectedCount(ownerId, kind, now);
 

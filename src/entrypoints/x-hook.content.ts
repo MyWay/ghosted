@@ -1,7 +1,5 @@
+import { shouldCapture } from '../core/parse/operations';
 import { CHANNEL, type PageCapture, type RateLimitHeaders } from '../messages';
-
-const MATCH =
-  /\/i\/api\/graphql\/[^/]+\/(Following|Followers|UserByScreenName)(?:[/?]|$)|\/i\/api\/1\.1\/friendships\/destroy\.json/;
 
 /**
  * Runs in the page's own JS world. It only OBSERVES responses X's web app already fetches (the
@@ -45,7 +43,7 @@ export default defineContentScript({
       try {
         const input = args[0];
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request)?.url;
-        if (url && MATCH.test(url)) {
+        if (url && shouldCapture(url)) {
           const requestBody = bodyText(args[1]?.body);
           promise
             .then((res) => {
@@ -72,7 +70,7 @@ export default defineContentScript({
     XMLHttpRequest.prototype.open = function patchedOpen(this: XMLHttpRequest, method: string, url: string | URL, ...rest: unknown[]) {
       try {
         const href = String(url);
-        if (MATCH.test(href)) {
+        if (shouldCapture(href)) {
           matched.set(this, { url: href });
           this.addEventListener('load', () => {
             const info = matched.get(this);

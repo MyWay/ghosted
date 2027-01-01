@@ -2,8 +2,29 @@ import type { ListKind } from '../types';
 
 export type OperationName = 'Following' | 'Followers' | 'BlueVerifiedFollowers' | 'UserByScreenName';
 
-const OPERATIONS = new Set<string>(['Following', 'Followers', 'BlueVerifiedFollowers', 'UserByScreenName']);
-const GRAPHQL_RE = /\/i\/api\/graphql\/[^/]+\/([A-Za-z]+)/;
+/**
+ * X's operation names -> ours. X's older web client (`responsive-web`) calls
+ * `x.com/i/api/graphql/<id>/Followers`; the current one (`x-web`) calls
+ * `api.x.com/graphql/<id>/followersQuery`.
+ */
+const OPERATIONS = new Map<string, OperationName>([
+  ['Following', 'Following'],
+  ['Followers', 'Followers'],
+  ['BlueVerifiedFollowers', 'BlueVerifiedFollowers'],
+  ['UserByScreenName', 'UserByScreenName'],
+  ['followingQuery', 'Following'],
+  ['followersQuery', 'Followers'],
+]);
+const GRAPHQL_RE = /^(?:\/i\/api)?\/graphql\/[^/]+\/([A-Za-z]+)/;
+
+/**
+ * Cheap test for the page hook: is this request one the background wants to see? Kept next to
+ * `OPERATIONS` so the two cannot drift apart.
+ */
+const CAPTURE_RE =
+  /\/graphql\/[^/]+\/(?:Following|Followers|UserByScreenName|followingQuery|followersQuery)(?:[/?]|$)|\/1\.1\/friendships\/destroy\.json/;
+
+export const shouldCapture = (url: string) => CAPTURE_RE.test(url);
 
 export interface OperationInfo {
   op: OperationName;
@@ -20,8 +41,8 @@ export function parseOperationUrl(url: string): OperationInfo | null {
   } catch {
     return null;
   }
-  const m = GRAPHQL_RE.exec(u.pathname);
-  if (!m || !OPERATIONS.has(m[1])) return null;
+  const op = OPERATIONS.get(GRAPHQL_RE.exec(u.pathname)?.[1] ?? '');
+  if (!op) return null;
   let vars: Record<string, unknown> = {};
   const raw = u.searchParams.get('variables');
   if (raw) {
@@ -34,11 +55,22 @@ export function parseOperationUrl(url: string): OperationInfo | null {
   }
   const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
   return {
-    op: m[1] as OperationName,
+    op,
     userId: str(vars.userId),
-    screenName: str(vars.screen_name),
+    screenName: str(vars.screen_name) ?? str(vars.screenName),
     cursor: str(vars.cursor),
   };
+}
+
+/**
+ * Whose list a request is for. The older client names the account by id, the current one only by
+ * handle, which is compared with the handle X itself reported for `ownerId` ('unknown' until then).
+ */
+export function listOwner(info: OperationInfo, ownerId: string, ownerHandle: string | undefined): 'own' | 'other' | 'unknown' {
+  if (info.userId) return info.userId === ownerId ? 'own' : 'other';
+  if (!info.screenName) return 'other';
+  if (!ownerHandle) return 'unknown';
+  return info.screenName.toLowerCase() === ownerHandle.toLowerCase() ? 'own' : 'other';
 }
 
 export function opToKind(op: OperationName): ListKind | null {
@@ -47,7 +79,7 @@ export function opToKind(op: OperationName): ListKind | null {
   return null;
 }
 
-const UNFOLLOW_RE = /\/i\/api\/1\.1\/friendships\/destroy\.json/;
+const UNFOLLOW_RE = /\/1\.1\/friendships\/destroy\.json/;
 
 export const isUnfollowUrl = (url: string) => UNFOLLOW_RE.test(url);
 
