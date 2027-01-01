@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readProfile } from '../src/core/autoscan';
 import { isUnfollowUrl, listOwner, opToKind, parseOperationUrl, parseUnfollow, shouldCapture } from '../src/core/parse/operations';
+import { observeStream } from '../src/core/parse/stream';
 import { parseTimelinePage } from '../src/core/parse/timeline';
 import { parseProfile, parseUserResult } from '../src/core/parse/user';
 import { parseViewer, trimViewer } from '../src/core/parse/viewer';
@@ -123,5 +124,63 @@ describe('viewer', () => {
     expect(parseViewer(trimmed)).toEqual({ id: '42', handle: 'me_1' });
     expect(JSON.stringify(trimmed)).not.toMatch(/birthdate|1990|secret-claim/);
     expect(trimViewer({ errors: [] })).toBeNull();
+  });
+});
+
+describe('observeStream', () => {
+  const key = `QID${JSON.stringify({ count: 20, cursor: null, screenName: 'me' })}`;
+  const started = (k = key) => ({ kind: 0, key: k, requestId: 1, name: 'followersQuery' });
+  const completed = (value: unknown, k = key) => ({ kind: 1, key: k, requestId: 1, result: { kind: 0, value } });
+  const setup = () => {
+    const root = new EventTarget();
+    const got: Array<{ url: string; body: unknown }> = [];
+    observeStream(root, (u, body) => got.push({ url: u, body }));
+    const send = (...items: unknown[]) => root.dispatchEvent(new CustomEvent('x-web:graphql-request-stream', { detail: JSON.stringify(items), cancelable: true }));
+    /** X's app starting up: it hands over a function that receives the chunks buffered so far. */
+    const replay = (...chunks: unknown[][]) => {
+      const seen: unknown[] = [];
+      root.addEventListener('x-web:graphql-request-stream-drain', (ev) => {
+        for (const c of chunks) (ev as CustomEvent).detail(JSON.stringify(c));
+        (ev as CustomEvent).detail(null);
+      });
+      root.dispatchEvent(new CustomEvent('x-web:graphql-request-stream-drain', { detail: (c: unknown) => seen.push(c) }));
+      return seen;
+    };
+    return { root, got, send, replay };
+  };
+
+  it('reports a streamed response as if it had been fetched', () => {
+    const { got, send } = setup();
+    expect(send(started())).toBe(true); // never consumes the event: X still handles it
+    send(completed({ data: 1 }));
+    expect(got).toHaveLength(1);
+    expect(got[0].body).toEqual({ data: 1 });
+    expect(shouldCapture(got[0].url)).toBe(true);
+    expect(parseOperationUrl(got[0].url)).toMatchObject({ op: 'Followers', screenName: 'me', cursor: undefined });
+  });
+
+  it('reads chunks replayed to X when it starts, and still passes them on', () => {
+    const { got, replay } = setup();
+    const seen = replay([started()], [completed({ data: 2 })]);
+    expect(got.map((g) => g.body)).toEqual([{ data: 2 }]);
+    expect(seen).toEqual([JSON.stringify([started()]), JSON.stringify([completed({ data: 2 })]), null]);
+  });
+
+  it('reports a response once when it is both sent and replayed', () => {
+    const { got, send, replay } = setup();
+    send(started());
+    send(completed({ data: 3 }));
+    replay([started()], [completed({ data: 3 })]);
+    expect(got).toHaveLength(1);
+  });
+
+  it('ignores failures, unannounced responses and garbage', () => {
+    const { root, got, send } = setup();
+    send(completed({ data: 4 }));
+    send(started(), { kind: 1, key, requestId: 1, result: { kind: 1, error: {} } });
+    send(null, 5, { kind: 0 });
+    root.dispatchEvent(new CustomEvent('x-web:graphql-request-stream', { detail: '{broken' }));
+    root.dispatchEvent(new CustomEvent('x-web:graphql-request-stream-drain', { detail: 'not a function' }));
+    expect(got).toEqual([]);
   });
 });
