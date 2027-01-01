@@ -3,6 +3,7 @@ import { ownerIdFromTwid } from '../core/owner';
 import { isUnfollowUrl, listOwner, opToKind, parseOperationUrl, parseUnfollow } from '../core/parse/operations';
 import { parseApiErrors, parseTimelinePage } from '../core/parse/timeline';
 import { numericPaths, parseProfile, profileResult } from '../core/parse/user';
+import { parseViewer } from '../core/parse/viewer';
 import type { ListKind } from '../core/types';
 import { Repo, migrateLegacyDb } from '../db/repo';
 import { ProfileChecks } from '../checks';
@@ -117,6 +118,12 @@ async function handleCapture(msg: Extract<ToBackground, { type: 'capture' }>, ta
     return { handled: false, ignored: 'irrelevant' };
   }
   if (!info) return { handled: false, ignored: 'irrelevant' };
+
+  if (info.op === 'Viewer') {
+    const viewer = parseViewer(msg.body);
+    if (viewer?.id === ownerId) await rememberHandle(ownerId, viewer.handle);
+    return { handled: true, ignored: 'irrelevant' };
+  }
 
   if (info.op === 'UserByScreenName') {
     // The short version of a profile has no counts or relationship flags: wait for the full one.

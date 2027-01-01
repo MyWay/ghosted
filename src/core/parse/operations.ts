@@ -1,6 +1,6 @@
 import type { ListKind } from '../types';
 
-export type OperationName = 'Following' | 'Followers' | 'BlueVerifiedFollowers' | 'UserByScreenName';
+export type OperationName = 'Following' | 'Followers' | 'BlueVerifiedFollowers' | 'UserByScreenName' | 'Viewer';
 
 /**
  * X's operation names -> ours. X's older web client (`responsive-web`) calls
@@ -14,6 +14,7 @@ const OPERATIONS = new Map<string, OperationName>([
   ['UserByScreenName', 'UserByScreenName'],
   ['followingQuery', 'Following'],
   ['followersQuery', 'Followers'],
+  ['viewerQuery', 'Viewer'],
 ]);
 const GRAPHQL_RE = /^(?:\/i\/api)?\/graphql\/[^/]+\/([A-Za-z]+)/;
 
@@ -22,7 +23,7 @@ const GRAPHQL_RE = /^(?:\/i\/api)?\/graphql\/[^/]+\/([A-Za-z]+)/;
  * `OPERATIONS` so the two cannot drift apart.
  */
 const CAPTURE_RE =
-  /\/graphql\/[^/]+\/(?:Following|Followers|UserByScreenName|followingQuery|followersQuery)(?:[/?]|$)|\/1\.1\/friendships\/destroy\.json/;
+  /\/graphql\/[^/]+\/(?:Following|Followers|UserByScreenName|followingQuery|followersQuery|viewerQuery)(?:[/?]|$)|\/1\.1\/friendships\/destroy\.json/;
 
 export const shouldCapture = (url: string) => CAPTURE_RE.test(url);
 

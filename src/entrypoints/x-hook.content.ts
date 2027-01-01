@@ -1,10 +1,12 @@
-import { shouldCapture } from '../core/parse/operations';
+import { parseOperationUrl, shouldCapture } from '../core/parse/operations';
+import { trimViewer } from '../core/parse/viewer';
 import { CHANNEL, type PageCapture, type RateLimitHeaders } from '../messages';
 
 /**
  * Runs in the page's own JS world. It only OBSERVES responses X's web app already fetches (the
- * followers / following lists, your profile, and your own unfollow clicks); it never issues
- * requests and never reads or stores auth headers (only X's public `x-rate-limit-*` counters).
+ * followers / following lists, your profile, which account is logged in, and your own unfollow
+ * clicks); it never issues requests and never reads or stores auth headers (only X's public
+ * `x-rate-limit-*` counters).
  */
 export default defineContentScript({
   matches: ['https://x.com/*', 'https://twitter.com/*'],
@@ -13,6 +15,7 @@ export default defineContentScript({
   main() {
     const post = (url: string, status: number, body: unknown, requestBody?: string, rateLimit?: RateLimitHeaders) => {
       try {
+        if (parseOperationUrl(url)?.op === 'Viewer') body = trimViewer(body);
         const msg: PageCapture = { channel: CHANNEL, url, status, body, requestBody, rateLimit };
         window.postMessage(msg, window.location.origin);
       } catch {

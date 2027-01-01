@@ -49,6 +49,8 @@ export default defineContentScript({
       scroller?.onCapture(reply);
     });
 
+    // X's older web client only: the current one has no such link, and its handle comes from the
+    // captured `viewerQuery` response instead.
     const reportHandle = (attempt = 0) => {
       const handle = handleFromProfileHref(
         document.querySelector('a[data-testid="AppTabBar_Profile_Link"]')?.getAttribute('href'),

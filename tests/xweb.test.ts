@@ -3,6 +3,7 @@ import { readProfile } from '../src/core/autoscan';
 import { isUnfollowUrl, listOwner, opToKind, parseOperationUrl, parseUnfollow, shouldCapture } from '../src/core/parse/operations';
 import { parseTimelinePage } from '../src/core/parse/timeline';
 import { parseProfile, parseUserResult } from '../src/core/parse/user';
+import { parseViewer, trimViewer } from '../src/core/parse/viewer';
 import { applyPage, evaluate } from '../src/core/session';
 import { mkUsers, timelineBody, xwebTimelineBody } from './helpers';
 
@@ -31,9 +32,9 @@ describe('x-web requests', () => {
   });
 
   it('captures both clients and nothing else', () => {
-    for (const op of ['followersQuery', 'followingQuery', 'UserByScreenName']) expect(shouldCapture(url(op, {}))).toBe(true);
+    for (const op of ['followersQuery', 'followingQuery', 'viewerQuery', 'UserByScreenName']) expect(shouldCapture(url(op, {}))).toBe(true);
     for (const op of ['Followers', 'Following', 'UserByScreenName']) expect(shouldCapture(`https://x.com/i/api/graphql/Q/${op}?variables={}`)).toBe(true);
-    for (const op of ['userFollowersQuery', 'verifiedFollowersQuery', 'followersYouFollowQuery', 'HomeTimeline']) {
+    for (const op of ['userFollowersQuery', 'verifiedFollowersQuery', 'followersYouFollowQuery', 'viewerQueryX', 'HomeTimeline']) {
       expect(shouldCapture(url(op, {}))).toBe(false);
       expect(parseOperationUrl(url(op, {}))).toBeNull();
     }
@@ -104,5 +105,23 @@ describe('x-web profiles', () => {
   it('reads the verified flag from its new place', () => {
     const parsed = parseUserResult(body({ verification: { is_blue_verified: true } }).data.user_result_by_screen_name.result);
     expect(parsed).toMatchObject({ kind: 'ok', user: { isVerified: true } });
+  });
+});
+
+describe('viewer', () => {
+  const viewer = (result: unknown) => ({ data: { viewer: { claims: ['secret-claim'], user_results: { result } } } });
+  const me = { __typename: 'User', rest_id: '42', core: { screen_name: 'me_1', name: 'Me' }, legacy_extended_profile: { birthdate: { year: 1990 } } };
+
+  it('reads who is logged in', () => {
+    expect(parseViewer(viewer(me))).toEqual({ id: '42', handle: 'me_1' });
+    expect(parseViewer({ data: { viewer: null } })).toBeNull();
+    expect(parseViewer(viewer({ rest_id: '42', core: { screen_name: '../evil' } }))).toBeNull();
+    expect(parseViewer(null)).toBeNull();
+  });
+  it('drops everything private before the response leaves the page', () => {
+    const trimmed = trimViewer(viewer(me));
+    expect(parseViewer(trimmed)).toEqual({ id: '42', handle: 'me_1' });
+    expect(JSON.stringify(trimmed)).not.toMatch(/birthdate|1990|secret-claim/);
+    expect(trimViewer({ errors: [] })).toBeNull();
   });
 });
