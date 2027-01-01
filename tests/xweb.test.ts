@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { readProfile } from '../src/core/autoscan';
 import { isUnfollowUrl, listOwner, opToKind, parseOperationUrl, parseUnfollow, shouldCapture } from '../src/core/parse/operations';
+import { parseTimelinePage } from '../src/core/parse/timeline';
 import { parseProfile, parseUserResult } from '../src/core/parse/user';
+import { applyPage, evaluate } from '../src/core/session';
+import { mkUsers, timelineBody, xwebTimelineBody } from './helpers';
 
 /** X's current web client (`x-web`), which replaced `responsive-web`. */
 const url = (op: string, vars: unknown) => `https://api.x.com/graphql/QID-1_a/${op}?variables=${encodeURIComponent(JSON.stringify(vars))}`;
@@ -55,6 +58,35 @@ describe('listOwner', () => {
   it('never guesses: no handle known yet, or no account in the request', () => {
     expect(listOwner(info({ screenName: 'me' }), '1', undefined)).toBe('unknown');
     expect(listOwner(info({}), '1', 'me')).toBe('other');
+  });
+});
+
+describe('x-web lists', () => {
+  it('parses users, flags and cursors', () => {
+    const page = parseTimelinePage(xwebTimelineBody('followers', mkUsers(1, 3, { followedBy: true, following: false }), 'next|1'))!;
+    expect(page.users.map((u) => u.id)).toEqual(['1', '2', '3']);
+    expect(page.users[0]).toMatchObject({ handle: 'user1', followsYou: true, youFollow: false, isVerified: true, isProtected: false });
+    expect(page).toMatchObject({ bottomCursor: 'next|1', topCursor: 'top1', warnings: 0 });
+    expect(page.terminated).toBeUndefined();
+  });
+
+  it('counts suspended accounts as unavailable', () => {
+    const gone = { entry_id: 'user-8', content: { __typename: 'TimelineTimelineItem', itemContent: { user_results: { result: { __typename: 'UserUnavailable' } } } } };
+    expect(parseTimelinePage(xwebTimelineBody('following', mkUsers(1, 1), 'c', { extra: [gone] }))).toMatchObject({ unavailable: 1, unavailableIds: ['8'], warnings: 0 });
+  });
+
+  it('ends the scan when X terminates the list, even with a bottom cursor and users on the page', () => {
+    const scan = (direction: string) => {
+      const last = parseTimelinePage(xwebTimelineBody('followers', mkUsers(1, 5), 'more|1', { terminate: direction }))!;
+      return applyPage(null, { ownerId: '9', kind: 'followers', page: last, collectedTotal: 5, now: 1 });
+    };
+    expect(evaluate(scan('Bottom'), 5).status).toBe('complete');
+    expect(evaluate(scan('TopAndBottom'), 5).status).toBe('complete');
+    expect(evaluate(scan('Top'), 5).status).toBe('collecting');
+  });
+
+  it('leaves the older format as it was', () => {
+    expect(parseTimelinePage(timelineBody(mkUsers(1, 2), 'c'))).toMatchObject({ bottomCursor: 'c', warnings: 0 });
   });
 });
 
