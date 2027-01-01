@@ -1,8 +1,9 @@
 import { browser } from 'wxt/browser';
 import { ownerIdFromTwid } from '../core/owner';
-import { isUnfollowUrl, opToKind, parseOperationUrl, parseUnfollow } from '../core/parse/operations';
+import { isUnfollowUrl, listOwner, opToKind, parseOperationUrl, parseUnfollow } from '../core/parse/operations';
 import { parseApiErrors, parseTimelinePage } from '../core/parse/timeline';
 import { numericPaths, parseProfile, profileResult } from '../core/parse/user';
+import { parseViewer } from '../core/parse/viewer';
 import type { ListKind } from '../core/types';
 import { Repo, migrateLegacyDb } from '../db/repo';
 import { ProfileChecks } from '../checks';
@@ -25,6 +26,7 @@ import {
   advanceToList,
   afterKindDone,
   answerBridgeReady,
+  isOtherTabsList,
   newAutoScan,
   stepOf,
   urlFor,
@@ -88,6 +90,18 @@ async function setHealth(patch: Record<string, unknown>) {
   await repo.setSetting('health', { ...prev, ...patch });
 }
 
+const handleKey = (ownerId: string) => `handle:${ownerId}`;
+
+/**
+ * X reported this handle for the logged-in account. It is also stored per account id: list requests
+ * name the account by handle, and after an account switch `ownerHandle` alone could still be the
+ * previous account's, whose list would then be recorded as this one's.
+ */
+async function rememberHandle(ownerId: string, handle: string) {
+  await repo.setSetting('ownerHandle', handle);
+  await repo.setSetting(handleKey(ownerId), handle);
+}
+
 async function handleCapture(msg: Extract<ToBackground, { type: 'capture' }>, tabId?: number): Promise<CaptureReply> {
   const now = Date.now();
   const info = parseOperationUrl(msg.url);
@@ -106,12 +120,20 @@ async function handleCapture(msg: Extract<ToBackground, { type: 'capture' }>, ta
   }
   if (!info) return { handled: false, ignored: 'irrelevant' };
 
+  if (info.op === 'Viewer') {
+    const viewer = parseViewer(msg.body);
+    if (viewer?.id === ownerId) await rememberHandle(ownerId, viewer.handle);
+    return { handled: true, ignored: 'irrelevant' };
+  }
+
   if (info.op === 'UserByScreenName') {
+    // The short version of a profile has no counts or relationship flags: wait for the full one.
+    if (info.partial && msg.status >= 200 && msg.status < 300) return { handled: true, ignored: 'irrelevant' };
     await checks.onProfile(tabId, msg.status, msg.body);
     const profile = msg.body ? parseProfile(msg.body) : null;
     if (profile && profile.id === ownerId) {
       await repo.setProfileCounts(ownerId, profile.followersCount, profile.followingCount, now);
-      await repo.setSetting('ownerHandle', profile.handle);
+      await rememberHandle(ownerId, profile.handle);
       // Counts missing means X changed where it keeps them: record the response's shape (field
       // names only, no values) so it can be found and fixed from the diagnostics.
       const missing = profile.followersCount === undefined || profile.followingCount === undefined;
@@ -124,7 +146,12 @@ async function handleCapture(msg: Extract<ToBackground, { type: 'capture' }>, ta
 
   const kind = opToKind(info.op);
   if (!kind) return { handled: false, ignored: 'irrelevant' };
-  if (info.userId !== ownerId) return { handled: false, ignored: 'not-owner' };
+  const owner = listOwner(info, ownerId, await repo.getSetting<string | undefined>(handleKey(ownerId), undefined));
+  if (owner !== 'own') return { handled: false, ignored: owner === 'other' ? 'not-owner' : 'unknown-owner' };
+
+  const check = await getAutoScan();
+  const checkTab = check && check.tabId !== tabId ? await browser.tabs.get(check.tabId).catch(() => undefined) : undefined;
+  if (isOtherTabsList(check, tabId, kind, checkTab?.url)) return { handled: false, ignored: 'irrelevant' };
 
   const expected = await repo.expectedCount(ownerId, kind, now);
 
@@ -151,8 +178,7 @@ async function handleCapture(msg: Extract<ToBackground, { type: 'capture' }>, ta
   }
 
   // Only an assisted check can visit the profiles of followers who seem to have left.
-  const auto = await getAutoScan();
-  const verify = !!auto && auto.tabId === tabId;
+  const verify = !!check && check.tabId === tabId;
   const result = await repo.ingestPage({ ownerId, kind, requestCursor: info.cursor, page, now, verify });
   // X's own rate-limit headers on the latest list page: the window size and how much of it is left.
   await setHealth({ lastCaptureAt: now, lastParseError: null, lastListHeaders: msg.rateLimit ? { kind, at: now, ...msg.rateLimit } : null });

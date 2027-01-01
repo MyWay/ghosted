@@ -21,6 +21,8 @@ export interface ParsedPage {
   bottomCursor?: string;
   /** Top pagination cursor (used by X to fetch newer entries). */
   topCursor?: string;
+  /** X said the list ends here: it will not request another page, whatever the bottom cursor says. */
+  terminated?: boolean;
   /** Entries that looked like users but could not be parsed. */
   warnings: number;
   /** Entries X reported as unavailable (suspended / deleted). */

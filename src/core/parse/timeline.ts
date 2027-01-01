@@ -15,6 +15,13 @@ function findInstructions(node: unknown, depth = 0): unknown[] | null {
   return null;
 }
 
+/** X's older web client sends `type` / `entryId`, the current one `__typename` / `entry_id`. */
+const typeOf = (instruction: Obj) => instruction.type ?? instruction.__typename;
+const entryIdOf = (entry: Obj) => {
+  const id = entry.entryId ?? entry.entry_id;
+  return typeof id === 'string' ? id : '';
+};
+
 function cursorValue(entry: Obj): string | undefined {
   const content = isObj(entry.content) ? entry.content : {};
   const item = isObj(content.itemContent) ? content.itemContent : {};
@@ -43,16 +50,19 @@ export function parseTimelinePage(body: unknown): ParsedPage | null {
   const entries: Obj[] = [];
   for (const ins of instructions) {
     if (!isObj(ins)) continue;
-    if (ins.type === 'TimelineAddEntries' && Array.isArray(ins.entries)) {
+    const type = typeOf(ins);
+    if (type === 'TimelineAddEntries' && Array.isArray(ins.entries)) {
       entries.push(...ins.entries.filter(isObj));
-    } else if (ins.type === 'TimelineReplaceEntry' && isObj(ins.entry)) {
+    } else if (type === 'TimelineReplaceEntry' && isObj(ins.entry)) {
       entries.push(ins.entry);
+    } else if (type === 'TimelineTerminateTimeline' && (ins.direction === 'Bottom' || ins.direction === 'TopAndBottom')) {
+      page.terminated = true;
     }
   }
 
   const seen = new Set<string>();
   for (const entry of entries) {
-    const entryId = typeof entry.entryId === 'string' ? entry.entryId : '';
+    const entryId = entryIdOf(entry);
     if (entryId.startsWith('cursor-bottom')) {
       page.bottomCursor = cursorValue(entry) ?? page.bottomCursor;
       continue;

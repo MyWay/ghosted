@@ -73,5 +73,52 @@ export function timelineBody(
   };
 }
 
+/**
+ * The same list in the format of X's current web client (`x-web`). Entry, instruction and user field
+ * names were checked against live responses; the values are made up.
+ */
+export function xwebTimelineBody(
+  kind: 'followers' | 'following',
+  users: FakeUser[],
+  bottomCursor: string | null,
+  { terminate, extra = [] }: { terminate?: string; extra?: unknown[] } = {},
+) {
+  const cursor = (cursor_type: 'Top' | 'Bottom', value: string) => ({
+    entry_id: `cursor-${cursor_type.toLowerCase()}-${value}`,
+    sort_index: '0',
+    content: { __typename: 'TimelineTimelineCursor', cursor_type, value },
+  });
+  const entries: unknown[] = users.map((u) => ({
+    entry_id: `user-${u.id}`,
+    sort_index: u.id,
+    content: {
+      __typename: 'TimelineTimelineItem',
+      client_event_info: null,
+      itemContent: {
+        __typename: 'TimelineUser',
+        user_results: {
+          rest_id: u.id,
+          result: {
+            __typename: 'User',
+            rest_id: u.id,
+            core: { screen_name: u.handle, name: u.name ?? u.handle },
+            avatar: { image_url: `https://pbs.twimg.com/${u.id}.jpg` },
+            privacy: { protected: false },
+            verification: { is_blue_verified: true, verified_type: null },
+            relationship_perspectives: { followed_by: u.followedBy, following: u.following },
+          },
+        },
+      },
+    },
+  }));
+  entries.push(...extra, cursor('Top', 'top1'));
+  if (bottomCursor) entries.push(cursor('Bottom', bottomCursor));
+  const instructions: unknown[] = [{ __typename: 'TimelineClearCache' }, { __typename: 'TimelineAddEntries', entries }];
+  if (terminate) instructions.push({ __typename: 'TimelineTerminateTimeline', direction: terminate });
+  return {
+    data: { user_result_by_screen_name: { id: 'r', result: { __typename: 'User', id: 'u', [`${kind}_timeline`]: { id: 't', timeline: { instructions } } } } },
+  };
+}
+
 export const mkUsers = (from: number, to: number, extra: Partial<FakeUser> = {}): FakeUser[] =>
   Array.from({ length: to - from + 1 }, (_, i) => ({ id: String(from + i), handle: `user${from + i}`, ...extra }));

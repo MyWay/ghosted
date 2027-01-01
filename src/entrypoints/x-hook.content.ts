@@ -1,12 +1,13 @@
+import { parseOperationUrl, shouldCapture } from '../core/parse/operations';
+import { observeStream } from '../core/parse/stream';
+import { trimViewer } from '../core/parse/viewer';
 import { CHANNEL, type PageCapture, type RateLimitHeaders } from '../messages';
 
-const MATCH =
-  /\/i\/api\/graphql\/[^/]+\/(Following|Followers|UserByScreenName)(?:[/?]|$)|\/i\/api\/1\.1\/friendships\/destroy\.json/;
-
 /**
- * Runs in the page's own JS world. It only OBSERVES responses X's web app already fetches (the
- * followers / following lists, your profile, and your own unfollow clicks); it never issues
- * requests and never reads or stores auth headers (only X's public `x-rate-limit-*` counters).
+ * Runs in the page's own JS world. It only OBSERVES responses X's web app already loads (the
+ * followers / following lists, your profile, which account is logged in, and your own unfollow
+ * clicks); it never issues requests and never reads or stores auth headers (only X's public
+ * `x-rate-limit-*` counters).
  */
 export default defineContentScript({
   matches: ['https://x.com/*', 'https://twitter.com/*'],
@@ -15,6 +16,7 @@ export default defineContentScript({
   main() {
     const post = (url: string, status: number, body: unknown, requestBody?: string, rateLimit?: RateLimitHeaders) => {
       try {
+        if (parseOperationUrl(url)?.op === 'Viewer') body = trimViewer(body);
         const msg: PageCapture = { channel: CHANNEL, url, status, body, requestBody, rateLimit };
         window.postMessage(msg, window.location.origin);
       } catch {
@@ -38,6 +40,10 @@ export default defineContentScript({
     const bodyText = (b: unknown): string | undefined =>
       typeof b === 'string' ? b : b instanceof URLSearchParams ? b.toString() : undefined;
 
+    observeStream(window, (url, body) => {
+      if (shouldCapture(url)) post(url, 200, body);
+    });
+
     const originalFetch = window.fetch;
     window.fetch = function patchedFetch(...args: Parameters<typeof fetch>) {
       // Always call with `window` as receiver: a foreign `this` throws "Illegal invocation".
@@ -45,7 +51,7 @@ export default defineContentScript({
       try {
         const input = args[0];
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request)?.url;
-        if (url && MATCH.test(url)) {
+        if (url && shouldCapture(url)) {
           const requestBody = bodyText(args[1]?.body);
           promise
             .then((res) => {
@@ -72,7 +78,7 @@ export default defineContentScript({
     XMLHttpRequest.prototype.open = function patchedOpen(this: XMLHttpRequest, method: string, url: string | URL, ...rest: unknown[]) {
       try {
         const href = String(url);
-        if (MATCH.test(href)) {
+        if (shouldCapture(href)) {
           matched.set(this, { url: href });
           this.addEventListener('load', () => {
             const info = matched.get(this);

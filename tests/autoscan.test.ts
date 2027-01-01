@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_CHECKS, advanceToList, afterCheck, afterKindDone, answerBridgeReady, newAutoScan, startChecks, stepOf, urlFor } from '../src/core/autoscan';
+import { MAX_CHECKS, advanceToList, afterCheck, afterKindDone, answerBridgeReady, isOtherTabsList, newAutoScan, startChecks, stepOf, urlFor } from '../src/core/autoscan';
 
 const scan = () => newAutoScan(7, ['following', 'followers'], 'maya', 1000);
 
@@ -43,6 +43,28 @@ describe('autoscan phases', () => {
     expect(urlFor(next)).toBe('https://x.com/maya');
     expect(urlFor(advanceToList(next, 7, 4000)!)).toBe('https://x.com/maya/followers');
     expect(afterKindDone(advanceToList(next, 7, 4000)!, 5000)).toBeNull();
+  });
+});
+
+describe('the same list in another tab', () => {
+  const reading = () => advanceToList(scan(), 7, 2000)!;
+  const url = 'https://x.com/Maya/following';
+
+  it('is not part of a check that is reading it in its own tab', () => {
+    expect(isOtherTabsList(reading(), 99, 'following', url)).toBe(true);
+    expect(isOtherTabsList(reading(), undefined, 'following', url)).toBe(true);
+  });
+
+  it("the check's own pages count, and so does a list it is not reading now", () => {
+    expect(isOtherTabsList(reading(), 7, 'following', url)).toBe(false);
+    expect(isOtherTabsList(reading(), 99, 'followers', url)).toBe(false);
+  });
+
+  it('counts when no check is reading it: none running, tab closed, or tab gone elsewhere', () => {
+    expect(isOtherTabsList(undefined, 99, 'following', url)).toBe(false);
+    expect(isOtherTabsList(scan(), 99, 'following', url)).toBe(false);
+    expect(isOtherTabsList(reading(), 99, 'following', undefined)).toBe(false);
+    expect(isOtherTabsList(reading(), 99, 'following', 'https://x.com/home')).toBe(false);
   });
 });
 

@@ -109,7 +109,11 @@ export function applyPage(state: SessionState | null, input: PageInput): Session
     unavailable: base.unavailable + page.unavailable,
     gap: base.gap || gap,
     endReached:
-      base.endReached || page.users.length === 0 || isTerminalCursor(page.bottomCursor) || cursorRepeated,
+      base.endReached ||
+      page.terminated === true ||
+      page.users.length === 0 ||
+      isTerminalCursor(page.bottomCursor) ||
+      cursorRepeated,
   };
 }
 
