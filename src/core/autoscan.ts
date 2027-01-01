@@ -87,6 +87,17 @@ export function answerBridgeReady(s: AutoScan | undefined, tabId: number | undef
 }
 
 /**
+ * Whether the check is reading `kind` in its own tab, now showing `checkTabUrl`, and this page came
+ * from another one. X builds a list's first page into the HTML, so it loads even while the check
+ * waits for X's limit, and as a first page it would throw away everything collected so far. A check
+ * whose tab was closed (no url) or left the list no longer reads it, so another tab may.
+ */
+export function isOtherTabsList(s: AutoScan | undefined, tabId: number | undefined, kind: ListKind, checkTabUrl: string | undefined): boolean {
+  if (!s || s.phase !== 'list' || s.kinds[0] !== kind || tabId === s.tabId || !checkTabUrl) return false;
+  return norm(new URL(checkTabUrl).pathname) === norm(`/${s.handle}/${kind}`);
+}
+
+/**
  * The profile is done (count captured or wait timed out): move on to the list. Null if not applicable.
  * `step` (the `startedAt` of the profile step a timer was armed for) keeps a late fallback timer from
  * advancing a later profile step that it was not meant for.

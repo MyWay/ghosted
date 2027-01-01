@@ -26,6 +26,7 @@ import {
   advanceToList,
   afterKindDone,
   answerBridgeReady,
+  isOtherTabsList,
   newAutoScan,
   stepOf,
   urlFor,
@@ -148,6 +149,10 @@ async function handleCapture(msg: Extract<ToBackground, { type: 'capture' }>, ta
   const owner = listOwner(info, ownerId, await repo.getSetting<string | undefined>(handleKey(ownerId), undefined));
   if (owner !== 'own') return { handled: false, ignored: owner === 'other' ? 'not-owner' : 'unknown-owner' };
 
+  const check = await getAutoScan();
+  const checkTab = check && check.tabId !== tabId ? await browser.tabs.get(check.tabId).catch(() => undefined) : undefined;
+  if (isOtherTabsList(check, tabId, kind, checkTab?.url)) return { handled: false, ignored: 'irrelevant' };
+
   const expected = await repo.expectedCount(ownerId, kind, now);
 
   if (msg.status === 429 || msg.status === 403) {
@@ -173,8 +178,7 @@ async function handleCapture(msg: Extract<ToBackground, { type: 'capture' }>, ta
   }
 
   // Only an assisted check can visit the profiles of followers who seem to have left.
-  const auto = await getAutoScan();
-  const verify = !!auto && auto.tabId === tabId;
+  const verify = !!check && check.tabId === tabId;
   const result = await repo.ingestPage({ ownerId, kind, requestCursor: info.cursor, page, now, verify });
   // X's own rate-limit headers on the latest list page: the window size and how much of it is left.
   await setHealth({ lastCaptureAt: now, lastParseError: null, lastListHeaders: msg.rateLimit ? { kind, at: now, ...msg.rateLimit } : null });
