@@ -31,6 +31,11 @@ export interface OperationInfo {
   userId?: string;
   screenName?: string;
   cursor?: string;
+  /**
+   * The current web client asks for a profile twice: first a short version without counts or
+   * relationship flags, then the full one. True for the short one, which must not be read as an answer.
+   */
+  partial?: boolean;
 }
 
 /** Identify a captured request. Returns null for anything we do not care about. */
@@ -59,6 +64,7 @@ export function parseOperationUrl(url: string): OperationInfo | null {
     userId: str(vars.userId),
     screenName: str(vars.screen_name) ?? str(vars.screenName),
     cursor: str(vars.cursor),
+    ...(vars.withIdentity === false ? { partial: true } : {}),
   };
 }
 

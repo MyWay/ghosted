@@ -72,6 +72,7 @@ export function parseUserResult(result: unknown): UserParseResult {
   const avatar = isObj(node.avatar) ? node.avatar : {};
   const perspectives = isObj(node.relationship_perspectives) ? node.relationship_perspectives : {};
   const privacy = isObj(node.privacy) ? node.privacy : {};
+  const verification = isObj(node.verification) ? node.verification : {};
 
   const candidate = {
     id: pick(isStr, node.rest_id),
@@ -87,7 +88,7 @@ export function parseUserResult(result: unknown): UserParseResult {
     followersCount: findCount(node, FOLLOWERS_KEYS),
     followingCount: findCount(node, FOLLOWING_KEYS),
     isProtected: pick(isBool, privacy.protected, legacy.protected),
-    isVerified: pick(isBool, node.is_blue_verified, legacy.verified),
+    isVerified: pick(isBool, node.is_blue_verified, verification.is_blue_verified, legacy.verified),
     followsYou: pick(isBool, perspectives.followed_by, legacy.followed_by),
     youFollow: pick(isBool, perspectives.following, legacy.following),
   };
@@ -103,8 +104,7 @@ export interface ProfileInfo {
 
 /** Parse a UserByScreenName response body. */
 export function parseProfile(body: unknown): ProfileInfo | null {
-  if (!isObj(body) || !isObj(body.data) || !isObj(body.data.user)) return null;
-  const parsed = parseUserResult(body.data.user.result);
+  const parsed = parseUserResult(profileResult(body));
   if (parsed.kind !== 'ok') return null;
   return {
     id: parsed.user.id,
@@ -116,6 +116,8 @@ export function parseProfile(body: unknown): ProfileInfo | null {
 
 /** The `result` object of a UserByScreenName body, if present. */
 export function profileResult(body: unknown): unknown {
-  if (!isObj(body) || !isObj(body.data) || !isObj(body.data.user)) return undefined;
-  return body.data.user.result;
+  if (!isObj(body) || !isObj(body.data)) return undefined;
+  // `user` in X's older web client, `user_result_by_screen_name` in the current one.
+  const user = body.data.user ?? body.data.user_result_by_screen_name;
+  return isObj(user) ? user.result : undefined;
 }

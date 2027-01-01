@@ -119,6 +119,8 @@ async function handleCapture(msg: Extract<ToBackground, { type: 'capture' }>, ta
   if (!info) return { handled: false, ignored: 'irrelevant' };
 
   if (info.op === 'UserByScreenName') {
+    // The short version of a profile has no counts or relationship flags: wait for the full one.
+    if (info.partial && msg.status >= 200 && msg.status < 300) return { handled: true, ignored: 'irrelevant' };
     await checks.onProfile(tabId, msg.status, msg.body);
     const profile = msg.body ? parseProfile(msg.body) : null;
     if (profile && profile.id === ownerId) {
