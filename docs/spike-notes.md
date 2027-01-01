@@ -4,6 +4,26 @@ The implementation was written without access to a live X session. The GraphQL r
 `src/core/parse/*` come from knowledge of X's web app, not from captures, and the tests use
 synthetic bodies from `tests/helpers.ts`. **Nothing here has run against real X traffic yet.**
 
+## X's current web client (`x-web`)
+
+X replaced its `responsive-web` client. The old one is still supported; the differences are:
+
+| | `responsive-web` | `x-web` |
+| --- | --- | --- |
+| Endpoint | `x.com/i/api/graphql/<id>/` | `api.x.com/graphql/<id>/` |
+| Lists | `Followers`, `Following` by `userId` | `followersQuery`, `followingQuery` by `screenName` |
+| Entries | `type`, `entryId` | `__typename`, `entry_id` |
+| Profile | `data.user` | `data.user_result_by_screen_name`, requested twice (the first, `withIdentity: false`, has no counts) |
+| Your handle | `AppTabBar_Profile_Link` in the page | `viewerQuery` response |
+| First page | fetched | fetched, or streamed in the HTML (`core/parse/stream.ts`) |
+
+Checked on a real account: the handle, both lists, the streamed first page, and a list that had to wait
+for X's limit and continue. Not seen live yet: an unfollow request, and a profile visited to confirm a
+departure. Their formats come from X's client code and logged-out responses.
+
+- [ ] After a 429, `x-web` has no stable marker for its Retry button, so the check does not click it
+      (see `retryButton`): it ends without changing anything. It normally waits before the limit is hit.
+
 ## First run checklist (Phase 0, do this before trusting results)
 
 1. `pnpm build`, load `.output/chrome-mv3` as an unpacked extension (or `pnpm build:firefox` and
